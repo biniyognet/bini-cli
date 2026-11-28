@@ -1,0 +1,100 @@
+import json
+
+import httpx
+import pytest
+
+from bini_cli import config
+
+
+@pytest.fixture(autouse=True)
+def tmp_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("BINI_CONFIG_DIR", str(tmp_path / "bini"))
+    monkeypatch.delenv("BINI_API_URL", raising=False)
+    return tmp_path / "bini"
+
+
+class FakeAPI:
+    """Tiny in-memory binihost API. Records every request."""
+
+    def __init__(self):
+        self.calls: list[tuple[str, str, dict]] = []
+        self.valid_access = {"acc-1"}
+        self.apps = [{"id": 7, "name": "shop", "slug": "shop", "status": "running"},
+                     {"id": 9, "name": "Blog", "slug": "blog", "status": "stopped"}]
+        self.services = {7: [{"id": 70, "name": "web", "replicas": 1}]}
+        self.app_limit_hit = False
+        self.refresh_ok = True
+
+    def __call__(self, req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content) if req.content else {}
+        path, m = req.url.path, req.method
+        self.calls.append((m, path, body))
+        if path == "/v1/auth/token/":
+            if body.get("password") != "pw":
+                return httpx.Response(401, json={"detail": "No active account"})
+            return httpx.Response(200, json={"success": True, "data": {
+                "access": "acc-1", "refresh": "ref-1", "user": {"email": body["email"]}}})
+        if path == "/v1/auth/token/refresh/":
+            if not self.refresh_ok or body.get("refresh") != "ref-1":
+                return httpx.Response(401, json={"detail": "Token is invalid"})
+            self.valid_access = {"acc-2"}
+            return httpx.Response(200, json={"access": "acc-2", "refresh": "ref-2"})
+        token = req.headers.get("authorization", "").removeprefix("Bearer ")
+        if token not in self.valid_access:
+            return httpx.Response(401, json={"detail": "Given token not valid", "code": "token_not_valid"})
+        if path == "/v1/users/me/":
+            return httpx.Response(200, json={"success": True, "data": {"email": "t@example.com"}})
+        if path == "/v1/billing/subscriptions/":
+            return httpx.Response(200, json={"count": 1, "next": None, "results": [
+                {"status": "active", "plan_detail": {"name": "Harbor", "service_type": "fleet"}}]})
+        if path == "/v1/billing/usage/":
+            return httpx.Response(200, json={"usage": {"app_count": 1, "service_count": 1,
+                                                       "cpu_request_m": 250, "ram_request_mb": 256},
+                                             "limits": {"max_apps": 1, "max_services": 3,
+                                                        "max_cpu_m": 500, "max_ram_mb": 512},
+                                             "wallet": {"balance": "0.00"}})
+        if path == "/v1/fleet/apps/live-compute/":
+            return httpx.Response(200, json={"cpu_m": 12, "ram_mb": 80, "pod_count": 1})
+        if path == "/v1/fleet/apps/" and m == "GET":
+            return httpx.Response(200, json={"count": len(self.apps), "next": None, "results": self.apps})
+        if path == "/v1/fleet/apps/" and m == "POST":
+            if self.app_limit_hit:
+                return httpx.Response(403, json={"success": False, "error": {
+                    "code": "PLAN_LIMIT_EXCEEDED",
+                    "message": "App limit reached (1 app on your plan). Upgrade or add wallet balance for overage."}})
+            return httpx.Response(201, json={"id": 11, "name": body["name"]})
+        for a in self.apps:
+            base = f"/v1/fleet/apps/{a['id']}/"
+            if path == base and m == "DELETE":
+                return httpx.Response(204)
+            if path == base + "services/":
+                return httpx.Response(200, json=self.services.get(a["id"], []))
+            if path.startswith(base + "services/") and m == "PATCH":
+                if body.get("replicas", 0) > 4:
+                    return httpx.Response(400, json={"error": "Resource limit exceeds account budget (512 MB). Upgrade your plan."})
+                return httpx.Response(200, json={"replicas": body["replicas"]})
+            if path.startswith(base) and m == "POST":
+                return httpx.Response(200, json={"success": True, "data": {"ok": True}})
+        return httpx.Response(404, json={"detail": "Not found."})
+
+    def count(self, method, path):
+        return sum(1 for m, p, _ in self.calls if m == method and p == path)
+
+
+@pytest.fixture
+def api(monkeypatch):
+    fake = FakeAPI()
+    transport = httpx.MockTransport(fake)
+    from bini_cli import api as api_mod
+    orig_init = api_mod.Client.__init__
+
+    def init(self, transport_=None, base_url=None):
+        orig_init(self, transport=transport, base_url=base_url or "https://api.test")
+    monkeypatch.setattr(api_mod.Client, "__init__", init)
+    return fake
+
+
+@pytest.fixture
+def logged_in(api):
+    config.save({"api": "https://api.test", "email": "t@example.com", "access": "acc-1", "refresh": "ref-1"})
+    return api
