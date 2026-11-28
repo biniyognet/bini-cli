@@ -98,7 +98,13 @@ def show(c: Client, ref: str) -> dict:
 
 
 def create(c: Client, name: str) -> dict:
-    return c.post(APPS, json={"name": name})
+    res = c.post(APPS, json={"name": name})
+    if not (isinstance(res, dict) and res.get("id")):  # create answer may omit the id
+        try:
+            res = resolve_app(c, name)
+        except ApiError:
+            res = res if isinstance(res, dict) else {}
+    return res
 
 
 def import_compose(c: Client, ref: str, path: str | Path) -> dict:

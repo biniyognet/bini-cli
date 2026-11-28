@@ -143,10 +143,11 @@ def fleet_ls(as_json: bool = JSON_OPT):
     if not apps:
         typer.echo("No fleets yet. Create one: bini fleet create <name>")
         return
-    typer.echo(f"{'ID':>6}  {'NAME':<28} {'STATUS':<12} URL")
+    typer.echo(f"{'ID':>6}  {'NAME':<28} {'STATUS':<12} SERVICES")
     for a in apps:
-        url = a.get("public_url") or a.get("url") or ""
-        typer.echo(f"{a.get('id'):>6}  {str(a.get('name'))[:28]:<28} {str(a.get('status', ''))[:12]:<12} {url}")
+        n = a.get("service_count", len(a.get("services") or []))
+        typer.echo(f"{a.get('id'):>6}  {str(a.get('name'))[:28]:<28} {str(a.get('status', ''))[:12]:<12} {n}")
+    typer.echo("URLs: bini fleet show <name>")
 
 
 @fleet.command("show")
@@ -159,7 +160,8 @@ def fleet_show(app_ref: str = typer.Argument(..., metavar="APP", help="Fleet nam
 def fleet_create(name: str):
     """Create an empty fleet."""
     a = _run(ops.create, name)
-    typer.secho(f"Created fleet '{a.get('name', name)}' (id {a.get('id')})", fg=typer.colors.GREEN)
+    ident = f" (id {a['id']})" if a.get("id") else ""
+    typer.secho(f"Created fleet '{a.get('name', name)}'{ident}", fg=typer.colors.GREEN)
     typer.echo(f"Next: bini fleet import-compose {a.get('name', name)} docker-compose.yml")
 
 
@@ -168,10 +170,14 @@ def fleet_import(app_ref: str = typer.Argument(..., metavar="APP"),
                  file: str = typer.Argument("docker-compose.yml", help="Compose file")):
     """Load services from a docker-compose file."""
     res = _run(ops.import_compose, app_ref, file)
-    svcs = res.get("services") if isinstance(res, dict) else None
-    if isinstance(svcs, list):
-        names = ", ".join(s.get("name", "?") if isinstance(s, dict) else str(s) for s in svcs)
-        typer.secho(f"Imported {len(svcs)} service(s): {names}", fg=typer.colors.GREEN)
+    res = res if isinstance(res, dict) else {}
+    created, updated = res.get("created") or [], res.get("updated") or []
+    svcs = [s.get("name", "?") for s in res.get("services") or [] if isinstance(s, dict)]
+    if created or updated:
+        parts = [f"{k}: {', '.join(v)}" for k, v in (("new", created), ("updated", updated)) if v]
+        typer.secho(f"Compose imported ({'; '.join(parts)})", fg=typer.colors.GREEN)
+    elif svcs:
+        typer.secho(f"Compose imported: {', '.join(svcs)}", fg=typer.colors.GREEN)
     else:
         typer.secho("Compose imported.", fg=typer.colors.GREEN)
     for w in (res.get("warnings") or []) if isinstance(res, dict) else []:

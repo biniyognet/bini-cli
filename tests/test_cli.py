@@ -148,3 +148,30 @@ def test_logs_collects_backlog(logged_in):
         assert ops.logs(c, "shop", "web", tail=5, connect=connect) == ["hello"]
     assert seen["url"].startswith("wss://api.test/v1/fleet/apps/7/logs/stream/?")
     assert "service=web" in seen["url"] and "tail=5" in seen["url"]
+
+
+def test_create_without_id_and_import_summary(logged_in, tmp_path, monkeypatch):
+    """Live API: create answers without an id; import answers {created, updated, total}."""
+    import httpx
+    from bini_cli import api as api_mod
+    fake = logged_in
+    orig = fake.__call__
+
+    def call(req):
+        if req.method == "POST" and req.url.path == "/v1/fleet/apps/":
+            fake.apps.append({"id": 12, "name": "new1", "slug": "new1"})
+            return httpx.Response(201, json={"name": "new1"})
+        if req.url.path == "/v1/fleet/apps/12/import-compose/":
+            return httpx.Response(201, json={"created": ["web"], "updated": [], "total": 1, "services": []})
+        return orig(req)
+    t = httpx.MockTransport(call)
+    def _init(self, transport):
+        self.base_url = "https://api.test"
+        self._http = httpx.Client(base_url=self.base_url, transport=transport)
+        self._plan_name = None
+    monkeypatch.setattr(api_mod.Client, "__init__", lambda self, transport_=None, base_url=None: _init(self, t))
+    r = runner.invoke(app, ["fleet", "create", "new1"])
+    assert "Created fleet 'new1' (id 12)" in r.output, r.output
+    (tmp_path / "c.yml").write_text("services: {web: {image: nginx}}\n")
+    r = runner.invoke(app, ["fleet", "import-compose", "new1", str(tmp_path / "c.yml")])
+    assert "Compose imported (new: web)" in r.output, r.output

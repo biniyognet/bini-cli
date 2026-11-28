@@ -1,6 +1,7 @@
 """`bini mcp` — stdio MCP server with the same Fleet verbs as the CLI, on your own login."""
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 from typing import Any, Callable
@@ -123,6 +124,10 @@ def delete_fleet(app: str, confirm: str) -> Any:
 
 def main() -> None:
     mcp.run()
+
+
+# FastMCP turns on INFO logging; keep per-request httpx lines out of the agent's stderr
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 if __name__ == "__main__":
