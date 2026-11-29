@@ -24,11 +24,19 @@ class FakeAPI:
         self.services = {7: [{"id": 70, "name": "web", "replicas": 1}]}
         self.app_limit_hit = False
         self.refresh_ok = True
+        self.build_polls = ["pending", "building", "success"]  # status per logs call
+        self.health_polls = [("deploying", 0, 1), ("running", 1, 1)]
+        self.sites = [{"id": 5, "name": "Docs", "slug": "docs", "status": "live"},
+                      {"id": 6, "name": "Old", "slug": "old", "status": "suspended"}]
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         if req.url.host == "auth.test":
             return self.issuer(req)
-        body = json.loads(req.content) if req.content else {}
+        ctype = req.headers.get("content-type", "")
+        if ctype.startswith("multipart/"):
+            body = {"multipart": req.content}
+        else:
+            body = json.loads(req.content) if req.content else {}
         path, m = req.url.path, req.method
         self.calls.append((m, path, body))
         if path == "/v1/auth/token/":
@@ -65,8 +73,31 @@ class FakeAPI:
                     "code": "PLAN_LIMIT_EXCEEDED",
                     "message": "App limit reached (1 app on your plan). Upgrade or add wallet balance for overage."}})
             return httpx.Response(201, json={"id": 11, "name": body["name"]})
+        if path == "/v1/ensign/sites/" and m == "GET":
+            return httpx.Response(200, json={"count": len(self.sites), "next": None, "results": self.sites})
+        if path == "/v1/ensign/sites/" and m == "POST":
+            return httpx.Response(201, json={"id": 12, "name": body["name"], "slug": body.get("slug", "new"),
+                                             "status": "draft"})
+        for st in self.sites:
+            if path == f"/v1/ensign/sites/{st['id']}/deploy/" and m == "POST":
+                return httpx.Response(201, json={"deployment_id": 1, "version": 3, "storage_bytes": 10,
+                                                 "live_url": f"https://{st['slug']}.binihost.com",
+                                                 "preview_url": None})
         for a in self.apps:
             base = f"/v1/fleet/apps/{a['id']}/"
+            if path == base and m == "GET":
+                return httpx.Response(200, json={**a, "public_url": f"https://{a['slug']}.binihost.com"})
+            if path == base and m == "PATCH":
+                return httpx.Response(200, json={**a, **body})
+            if path == base + "build/" and m == "POST":
+                return httpx.Response(201, json={"id": 41, "app": a["id"], "status": "pending"})
+            if path == base + "builds/41/logs/":
+                status = self.build_polls.pop(0) if len(self.build_polls) > 1 else self.build_polls[0]
+                return httpx.Response(200, json={"logs": "step 1\nstep 2\n" + status, "status": status,
+                                                 "image_tag": "ghcr.io/x/fleet-blog:build-41" if status == "success" else ""})
+            if path == base + "health/":
+                status, ready, want = self.health_polls.pop(0) if len(self.health_polls) > 1 else self.health_polls[0]
+                return httpx.Response(200, json={"status": status, "ready_replicas": ready, "replicas": want})
             if path == base and m == "DELETE":
                 return httpx.Response(204)
             if path == base + "services/":

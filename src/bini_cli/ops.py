@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -170,6 +171,181 @@ def delete(c: Client, ref: str, confirm_name: str) -> dict:
         raise ApiError(f"Not deleted: confirmation must be the fleet name '{a.get('name')}'.")
     c.delete(f"{APPS}{a['id']}/")
     return {"deleted": a.get("name"), "id": a.get("id")}
+
+
+# ── build from git · wait · configure ───────────────────────────────────────
+BUILD_DONE = ("success", "failed")
+
+
+def configure(c: Client, ref: str, port: int | None = None, health_path: str | None = None) -> dict:
+    """Port the app listens on and the path the health check calls."""
+    body: dict[str, Any] = {}
+    if port is not None:
+        if not 1 <= int(port) <= 65535:
+            raise ApiError("Port must be 1–65535.")
+        body["port"] = int(port)
+    if health_path is not None:
+        body["health_check_path"] = health_path if health_path.startswith("/") else "/" + health_path
+    if not body:
+        raise ApiError("Give a port and/or a health path.")
+    a = resolve_app(c, ref)
+    res = c.patch(f"{APPS}{a['id']}/", json=body)
+    return {k: (res or {}).get(k, v) for k, v in body.items()}
+
+
+def git_context(repo: str, branch: str | None = None) -> str:
+    repo = repo.strip()
+    if not repo.startswith(("https://", "http://")):
+        raise ApiError("Give the repo as an https:// git URL (public repos only for now).")
+    if "#" in repo:
+        return repo
+    return f"{repo}#refs/heads/{branch}" if branch else repo
+
+
+def build(c: Client, ref: str, repo: str, branch: str | None = None, dockerfile: str = "Dockerfile") -> dict:
+    """Start an in-cluster build of the repo's Dockerfile. Returns at once with the build id."""
+    a = resolve_app(c, ref)
+    b = c.post(f"{APPS}{a['id']}/build/", json={"build_context": git_context(repo, branch),
+                                                 "dockerfile_path": dockerfile or "Dockerfile"})
+    return {"build_id": b.get("id"), "status": b.get("status"), "app": a.get("name")}
+
+
+def build_status(c: Client, ref: str, build_id: int, log_lines: int = 40) -> dict:
+    a = resolve_app(c, ref)
+    r = c.get(f"{APPS}{a['id']}/builds/{int(build_id)}/logs/")
+    lines = str(r.get("logs") or "").splitlines()
+    return {"build_id": int(build_id), "status": r.get("status"), "image": r.get("image_tag") or None,
+            "log_tail": lines[-max(1, log_lines):]}
+
+
+def wait_build(c: Client, ref: str, build_id: int, timeout_s: float = 300, poll_s: float = 5,
+               sleep: Callable[[float], None] = time.sleep) -> dict:
+    """Poll a build until it finishes or timeout_s passes (then done=False: call again)."""
+    end = time.monotonic() + max(0, timeout_s)
+    while True:
+        st = build_status(c, ref, build_id)
+        st["done"] = st["status"] in BUILD_DONE
+        if st["done"] or time.monotonic() >= end:
+            return st
+        sleep(poll_s)
+
+
+def health(c: Client, ref: str) -> dict:
+    a = resolve_app(c, ref)
+    h = c.get(f"{APPS}{a['id']}/health/")
+    ready, want = h.get("ready_replicas") or 0, h.get("replicas") or 0
+    out = {"app": a.get("name"), "status": h.get("status"), "ready": ready, "replicas": want,
+           "healthy": h.get("status") == "running" and ready >= 1 and ready >= want,
+           "url": a.get("public_url")}
+    if out["healthy"] and not out["url"]:
+        out["url"] = c.get(f"{APPS}{a['id']}/").get("public_url")
+    return out
+
+
+def wait_healthy(c: Client, ref: str, timeout_s: float = 240, poll_s: float = 5,
+                 sleep: Callable[[float], None] = time.sleep) -> dict:
+    """Poll until the app is running with every replica ready, it failed, or timeout_s passes."""
+    end = time.monotonic() + max(0, timeout_s)
+    while True:
+        h = health(c, ref)
+        h["done"] = h["healthy"] or h["status"] == "failed"
+        if h["done"] or time.monotonic() >= end:
+            return h
+        sleep(poll_s)
+
+
+def ship(c: Client, name: str, repo: str, port: int | None = None, branch: str | None = None,
+         dockerfile: str = "Dockerfile", ram: str | None = None, health_path: str | None = None,
+         timeout_s: float = 900, sleep: Callable[[float], None] = time.sleep,
+         on_step: Callable[[str], None] | None = None) -> dict:
+    """Host or rehost a repo in one go: (create) → configure → build → deploy → wait healthy."""
+    step = on_step or (lambda _s: None)
+    end = time.monotonic() + timeout_s
+    try:
+        a = resolve_app(c, name)
+        step(f"Fleet '{a['name']}' found — rehosting")
+    except ApiError:
+        a = create(c, name)
+        step(f"Created fleet '{a.get('name', name)}'")
+    ref = str(a.get("id") or name)
+    if a.get("id") and services(c, a["id"]):
+        raise ApiError(f"'{a.get('name')}' runs compose services; git builds are for single-app fleets. "
+                       "Redeploy it with: bini host fleet deploy " + str(a.get("name")))
+    if port is not None or health_path is not None:
+        configure(c, ref, port, health_path)
+    if ram:
+        resources(c, ref, None, ram)
+    b = build(c, ref, repo, branch, dockerfile)
+    step(f"Build {b['build_id']} started")
+    st = wait_build(c, ref, b["build_id"], timeout_s=max(0, end - time.monotonic()), sleep=sleep)
+    if st["status"] != "success":
+        return {"ok": False, "stage": "build", **st}
+    step("Build done — deploying")
+    deploy(c, ref)
+    h = wait_healthy(c, ref, timeout_s=max(30, end - time.monotonic()), sleep=sleep)
+    return {"ok": bool(h["healthy"]), "stage": "running" if h["healthy"] else "deploy",
+            "build_id": b["build_id"], "image": st.get("image"), **h}
+
+
+# ── ensign (static sites) ───────────────────────────────────────────────────
+SITES = "/v1/ensign/sites/"
+
+
+def resolve_site(c: Client, ref: str | int) -> dict:
+    ref_s = str(ref).strip().lower()
+    for s in list_all(c, SITES):
+        if ref_s in (str(s.get("id")), str(s.get("slug", "")).lower(), str(s.get("name", "")).lower()):
+            return s
+    raise ApiError(f"No site '{ref}'. See: bini host ensign ls")
+
+
+def ensign_create(c: Client, name: str, slug: str | None = None) -> dict:
+    import re
+    slug = slug or re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", name.lower())).strip("-")[:63]
+    s = c.post(SITES, json={"name": name, "slug": slug})
+    return {k: s.get(k) for k in ("id", "name", "slug", "status", "live_url")}
+
+
+def _zip_dir(src: Path, dest: Path) -> int:
+    import zipfile
+    n = 0
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
+        for f in sorted(src.rglob("*")):
+            if f.is_file() and not any(p.startswith(".") for p in f.relative_to(src).parts):
+                zf.write(f, f.relative_to(src).as_posix())
+                n += 1
+    return n
+
+
+def ensign_push(c: Client, ref: str, path: str | Path) -> dict:
+    """Upload a built folder (zipped here), a .zip/.tar.gz or one .html file, and make it live."""
+    import tempfile
+    src = Path(path).expanduser()
+    if not src.exists():
+        raise FileNotFoundError(2, "No such file", str(src))
+    s = resolve_site(c, ref)
+    if s.get("status") == "suspended":
+        raise ApiError(f"Site '{s.get('slug')}' is suspended. Contact support@binihost.com.")
+    tmp = None
+    try:
+        if src.is_dir():
+            if not (src / "index.html").exists():
+                raise ApiError(f"No index.html in {src}. Build first, then push the output folder (dist/).")
+            fd, tmp_name = tempfile.mkstemp(suffix=".zip")
+            os.close(fd)
+            tmp = Path(tmp_name)
+            if not _zip_dir(src, tmp):
+                raise ApiError(f"{src} has no files.")
+            upload, fname = tmp, "site.zip"
+        else:
+            upload, fname = src, src.name
+        data = upload.read_bytes()  # bytes, not a handle: a 401 refresh re-sends the body
+        r = c.post(f"{SITES}{s['id']}/deploy/", files={"file": (fname, data)}, timeout=300)
+    finally:
+        if tmp:
+            tmp.unlink(missing_ok=True)
+    return {k: r.get(k) for k in ("version", "live_url", "preview_url", "storage_bytes", "storage_warning")
+            if r.get(k) is not None}
 
 
 # ── logs (websocket) ────────────────────────────────────────────────────────

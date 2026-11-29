@@ -59,12 +59,39 @@ bini host fleet rm myapp --confirm-name myapp  # scripts / CI
 If a change goes past your plan you get one line, e.g.
 `Harbor allows 1 fleet, upgrade at binihost.com/billing`.
 
+## Host a git repo (no Docker on your machine)
+
+binihost builds the repo's `Dockerfile` for you. The repo must be **public** for now.
+
+```bash
+bini host fleet ship myapp https://github.com/you/myapp --port 3000
+# • Created fleet 'myapp' · Build 41 started · Build done — deploying
+# Live: https://myapp.binihost.com
+```
+
+To rehost after you push, run the same command again. `--branch dev`, `--dockerfile docker/Dockerfile`,
+`--ram 512Mi` and `--health /healthz` are optional. You can also run the steps one at a time:
+
+```bash
+bini host fleet configure myapp --port 3000 --health /healthz
+bini host fleet build myapp https://github.com/you/myapp     # waits; --no-wait to return at once
+bini host fleet build-status myapp 41
+bini host fleet deploy myapp
+bini host fleet wait myapp                                   # until running and ready, prints the URL
+```
+
+`ship` is for single-app fleets. For a compose stack, use `import-compose` and then `deploy`.
+
 ## Sites and storage
 
 ```bash
-bini host ensign ls   # your static sites
-bini host cargo ls    # your storage buckets
+bini host ensign ls                       # your static sites
+bini host ensign create "My docs"         # once
+npm run build && bini host ensign push my-docs ./dist   # folder with index.html, .zip, or one .html
+bini host cargo ls                        # your storage buckets
 ```
+
+`push` skips dotfiles such as `.env` when it zips a folder.
 
 Add `--json` to `ls`, `quota`, `whoami` or `account` for machine-readable output.
 
@@ -74,8 +101,13 @@ Older spellings still work: `bini fleet …` = `bini host fleet …`, `bini quot
 
 `bini mcp host` (or just `bini mcp`) runs an MCP server on stdio with the same actions as tools:
 `quota`, `list_fleets`, `show_fleet`, `create_fleet`, `import_compose`, `set_env`, `deploy`,
-`scale`, `resources`, `start`, `stop`, `restart`, `logs`, `delete_fleet`.
+`scale`, `resources`, `start`, `stop`, `restart`, `logs`, `delete_fleet`,
+`ship`, `build`, `wait_build`, `wait_healthy`, `configure`, `list_sites`, `create_site`, `push_site`.
 `delete_fleet` only works with `confirm` set to the exact fleet name.
+
+With these tools an agent can host and rehost on its own. Ask it, for example, *"host this repo on
+binihost"* or *"rebuild the static site and push it"*. Copy [AGENTS.md](AGENTS.md) into your project so
+the agent knows the steps.
 
 Log in once with `bini login`, then:
 

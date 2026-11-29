@@ -211,7 +211,7 @@ def mcp_host():
     _mcp_host()
 
 
-# ── host: ensign / cargo (read-only in this release) ────────────────────────
+# ── host: ensign (create · push) / cargo (read-only) ───────────────────────
 def _rows(items, cols) -> None:
     if not items:
         typer.echo("None yet.")
@@ -228,6 +228,26 @@ def ensign_ls(as_json: bool = JSON_OPT):
     if as_json:
         return _out(sites)
     _rows(sites, [("id", 6), ("name", 28), ("status", 10), ("domain", 40)])
+
+
+@ensign.command("create")
+def ensign_create(name: str, slug: Optional[str] = typer.Option(None, "--slug", help="Subdomain (default from name)")):
+    """Create an empty static site."""
+    s = _run(ops.ensign_create, name, slug)
+    typer.secho(f"Created site '{s.get('slug') or name}' (id {s.get('id')})", fg=typer.colors.GREEN)
+    typer.echo(f"Next: bini host ensign push {s.get('slug') or name} ./dist")
+
+
+@ensign.command("push")
+def ensign_push(site: str = typer.Argument(..., help="Site slug, name or id"),
+                path: str = typer.Argument(..., help="Built folder (with index.html), .zip/.tar.gz or one .html"),
+                as_json: bool = JSON_OPT):
+    """Upload a build and make it live."""
+    r = _run(ops.ensign_push, site, path)
+    if as_json:
+        return _out(r)
+    typer.secho(f"Live: version {r.get('version')}", fg=typer.colors.GREEN)
+    typer.echo(r.get("live_url") or "")
 
 
 @cargo.command("ls")
@@ -349,6 +369,90 @@ def fleet_logs(app_ref: str = typer.Argument(..., metavar="APP"),
     got = _run(ops.logs, app_ref, service, tail=n, follow=follow, on_line=typer.echo)
     if got is not None and not got:
         typer.echo("(no log lines)")
+
+
+@fleet.command("configure")
+def fleet_configure(app_ref: str = typer.Argument(..., metavar="APP"),
+                    port: Optional[int] = typer.Option(None, "--port", help="Port your app listens on"),
+                    health: Optional[str] = typer.Option(None, "--health", help="Health path, e.g. /healthz")):
+    """Set the app port and health-check path."""
+    r = _run(ops.configure, app_ref, port, health)
+    typer.secho("Updated: " + ", ".join(f"{k}={v}" for k, v in r.items()), fg=typer.colors.GREEN)
+
+
+def _step(msg: str) -> None:
+    typer.echo(f"• {msg}")
+
+
+@fleet.command("build")
+def fleet_build(app_ref: str = typer.Argument(..., metavar="APP"),
+                repo: str = typer.Argument(..., help="Public https git URL"),
+                branch: Optional[str] = typer.Option(None, "--branch", "-b"),
+                dockerfile: str = typer.Option("Dockerfile", "--dockerfile", help="Path inside the repo"),
+                wait: bool = typer.Option(True, "--wait/--no-wait", help="Wait for the build to finish"),
+                timeout: int = typer.Option(900, "--timeout", help="Seconds to wait")):
+    """Build the repo's Dockerfile on binihost (no local Docker needed)."""
+    b = _run(ops.build, app_ref, repo, branch, dockerfile)
+    _step(f"Build {b['build_id']} started")
+    if not wait:
+        return typer.echo(f"Check: bini host fleet build-status {app_ref} {b['build_id']}")
+    st = _run(ops.wait_build, app_ref, b["build_id"], timeout_s=timeout)
+    _build_result(app_ref, st)
+
+
+def _build_result(app_ref: str, st: dict) -> None:
+    if st["status"] == "success":
+        typer.secho(f"Build ok: {st.get('image')}", fg=typer.colors.GREEN)
+        typer.echo(f"Next: bini host fleet deploy {app_ref}")
+    elif st["status"] == "failed":
+        typer.echo("\n".join(st.get("log_tail") or []))
+        _fail("Build failed (log tail above).")
+    else:
+        typer.echo(f"Still {st['status']}. Check: bini host fleet build-status {app_ref} {st['build_id']}")
+
+
+@fleet.command("build-status")
+def fleet_build_status(app_ref: str = typer.Argument(..., metavar="APP"), build_id: int = typer.Argument(...),
+                       as_json: bool = JSON_OPT):
+    """Status and log tail of one build."""
+    st = _run(ops.build_status, app_ref, build_id)
+    if as_json:
+        return _out(st)
+    _build_result(app_ref, st)
+
+
+@fleet.command("wait")
+def fleet_wait(app_ref: str = typer.Argument(..., metavar="APP"),
+               timeout: int = typer.Option(240, "--timeout", help="Seconds to wait")):
+    """Wait until the fleet is running with all replicas ready."""
+    h = _run(ops.wait_healthy, app_ref, timeout_s=timeout)
+    if h["healthy"]:
+        typer.secho(f"Healthy ({h['ready']}/{h['replicas']})", fg=typer.colors.GREEN)
+        return typer.echo(h.get("url") or "")
+    _fail(f"Not healthy: {h['status']} ({h['ready']}/{h['replicas']}). See: bini host fleet logs {app_ref}")
+
+
+@fleet.command("ship")
+def fleet_ship(name: str = typer.Argument(..., help="Fleet name (created if new)"),
+               repo: str = typer.Argument(..., help="Public https git URL"),
+               port: Optional[int] = typer.Option(None, "--port"),
+               branch: Optional[str] = typer.Option(None, "--branch", "-b"),
+               dockerfile: str = typer.Option("Dockerfile", "--dockerfile"),
+               ram: Optional[str] = typer.Option(None, "--ram", help="e.g. 512Mi"),
+               health: Optional[str] = typer.Option(None, "--health", help="Health path"),
+               timeout: int = typer.Option(900, "--timeout"),
+               as_json: bool = JSON_OPT):
+    """Host or rehost a git repo in one step: build → deploy → wait healthy → URL."""
+    r = _run(ops.ship, name, repo, port=port, branch=branch, dockerfile=dockerfile, ram=ram,
+             health_path=health, timeout_s=timeout, on_step=None if as_json else _step)
+    if as_json:
+        return _out(r)
+    if r["ok"]:
+        typer.secho("Live: " + str(r.get("url") or ""), fg=typer.colors.GREEN)
+        return
+    if r.get("log_tail"):
+        typer.echo("\n".join(r["log_tail"]))
+    _fail(f"Stopped at {r['stage']} ({r.get('status')}). Logs: bini host fleet logs {name}")
 
 
 @fleet.command("rm")

@@ -12,7 +12,11 @@ from . import ops
 from .api import ApiError, Client
 
 mcp = FastMCP("bini", instructions=(
-    "Manage the logged-in user's binihost.com Fleet apps (run `bini login` first). "
+    "Host the logged-in user's apps on binihost.com (run `bini login` first). "
+    "App with a Dockerfile in a public git repo: quota → ship(name, repo, port) → url; rehost = ship again. "
+    "Compose stack: create_fleet → import_compose → set_env → deploy → wait_healthy. "
+    "Static build: create_site once, then push_site(site, 'dist'). Not healthy → logs(app). "
+    "Never put secret values in chat; set_env takes them from the user's .env text. "
     "A fleet can be named by name or id. delete_fleet needs confirm=<exact fleet name>."))
 
 
@@ -114,6 +118,64 @@ def logs(app: str, service: str | None = None, lines: int = 100) -> Any:
     """Recent log lines of a fleet service (max 2000)."""
     res = _call(ops.logs, app, service, tail=lines)
     return res if isinstance(res, dict) else {"lines": res}
+
+
+@mcp.tool()
+def configure(app: str, port: int | None = None, health_path: str | None = None) -> Any:
+    """Set the port the app listens on and/or its health-check path (e.g. '/healthz')."""
+    return _call(ops.configure, app, port, health_path)
+
+
+@mcp.tool()
+def ship(name: str, repo: str, port: int | None = None, branch: str | None = None,
+         dockerfile: str = "Dockerfile", ram: str | None = None, health_path: str | None = None,
+         timeout_s: int = 840) -> Any:
+    """Host or rehost a public git repo in one call: create the fleet if new, build its Dockerfile
+    on binihost, deploy, wait until healthy. Returns ok, stage, url, image, and log_tail on a build
+    failure. Call it again with the same name to rehost after you push new commits."""
+    return _call(ops.ship, name, repo, port=port, branch=branch, dockerfile=dockerfile, ram=ram,
+                 health_path=health_path, timeout_s=timeout_s)
+
+
+@mcp.tool()
+def build(app: str, repo: str, branch: str | None = None, dockerfile: str = "Dockerfile") -> Any:
+    """Start a build of a public git repo's Dockerfile on binihost. Returns build_id at once;
+    follow with wait_build, then deploy and wait_healthy."""
+    return _call(ops.build, app, repo, branch, dockerfile)
+
+
+@mcp.tool()
+def wait_build(app: str, build_id: int, timeout_s: int = 300) -> Any:
+    """Wait for a build (status pending/building/success/failed, image, log_tail).
+    done=false means still running: call again."""
+    return _call(ops.wait_build, app, build_id, timeout_s=timeout_s)
+
+
+@mcp.tool()
+def wait_healthy(app: str, timeout_s: int = 240) -> Any:
+    """Wait until a fleet is running with all replicas ready. Returns healthy, status, ready/replicas, url.
+    If not healthy, read logs(app) to find out why."""
+    return _call(ops.wait_healthy, app, timeout_s=timeout_s)
+
+
+@mcp.tool()
+def list_sites() -> Any:
+    """List your static sites (Ensign)."""
+    return _call(lambda c: [{k: s.get(k) for k in ("id", "name", "slug", "status", "live_url")}
+                            for s in ops.list_all(c, ops.SITES)])
+
+
+@mcp.tool()
+def create_site(name: str, slug: str | None = None) -> Any:
+    """Create an empty static site."""
+    return _call(ops.ensign_create, name, slug)
+
+
+@mcp.tool()
+def push_site(site: str, path: str) -> Any:
+    """Publish a static build: path = a local folder with index.html (e.g. dist/ after `npm run build`),
+    a .zip/.tar.gz, or one .html file. Returns version and live_url."""
+    return _call(ops.ensign_push, site, path)
 
 
 @mcp.tool()
