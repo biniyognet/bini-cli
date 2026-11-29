@@ -11,6 +11,8 @@ Ready-made prompts in the MCP server: `host_repo`, `rehost`, `publish_site`, `co
 | The project has… | Do |
 |---|---|
 | A `Dockerfile`, pushed to a **public** git repo | `ship(name, repo, port)` |
+| A `Dockerfile` in a local folder (private code, nothing pushed) | `ship(name, source="/abs/path", port)` |
+| A ready image (public, or one an earlier binihost build made) | `ship(name, image="ghcr.io/owner/app:tag", port)` |
 | A static build (`npm run build` → `dist/`) | `create_site` once, then `push_site(site, "dist")` |
 | A `docker-compose.yml` with several services, images already in a registry | `create_fleet` → `import_compose` → `set_env` → `deploy` → `wait_healthy` |
 
@@ -48,4 +50,4 @@ If a long call times out in your client, use the steps instead:
 
 - Change only fleets and sites the user named. `delete_fleet` needs `confirm` = the exact name. Ask the user first.
 - A plan-limit error is one line, e.g. "Harbor allows 1 fleet". Tell the user; don't retry.
-- Private repos can't be built yet. Ask the user to make the repo public, or use a public mirror.
+- Private repos can't be cloned. Use `ship(name, source=<local checkout>)` instead (≤100 MB; .git, node_modules and .env are left out).
