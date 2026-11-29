@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+import secrets
 from typing import Any
 
 import httpx
@@ -125,8 +126,46 @@ class Client:
         config.save(creds)
         return user
 
+    def sso_login(self, open_url, timeout: float = 300, issuer: str | None = None) -> dict:
+        """Browser login via the bini SSO. open_url(url) shows the URL to the user."""
+        from . import sso
+        issuer = (issuer or sso.auth_url()).rstrip("/")
+        verifier, state = sso.new_verifier(), secrets.token_urlsafe(24)
+        rx = sso.Receiver()
+        open_url(sso.authorize_url(issuer, rx.redirect_uri, state, verifier))
+        got = rx.wait(timeout)
+        if got.get("state") != state:
+            raise ApiError("Login answer did not match this login attempt. Run bini login again.")
+        if not got.get("code"):
+            raise ApiError(f"Login was not completed ({got.get('error') or 'no code'}).")
+        r = self._http.post(f"{issuer}/v1/auth/oidc/token/", data={
+            "grant_type": "authorization_code", "code": got["code"], "client_id": sso.CLIENT_ID,
+            "redirect_uri": rx.redirect_uri, "code_verifier": verifier})
+        if r.status_code != 200:
+            code, msg = _error_parts(r)
+            raise ApiError(f"Login failed: {msg or code or r.status_code}", r.status_code, code)
+        tok = r.json()
+        if not tok.get("access_token"):
+            raise ApiError("Login answered without a token; try again later.", r.status_code)
+        creds = {"api": self.base_url, "auth": "sso", "issuer": issuer,
+                 "access": tok["access_token"], "refresh": tok.get("refresh_token")}
+        config.save(creds)
+        try:  # the same token must work on api.binihost.com; this also fills the email
+            me = self.get("/v1/users/me/")
+        except ApiError:
+            config.clear()
+            raise
+        creds["email"] = me.get("email")
+        config.save(creds)
+        return me
+
     def logout(self) -> None:
         creds = config.load()
+        if creds.get("auth") == "sso":
+            # Local only: biniyog's /logout/ ends the session in every bini app and
+            # browser, which is not what "log this terminal out" means.
+            config.clear()
+            return
         if creds.get("refresh"):
             try:
                 self._http.post("/v1/auth/logout/", json={"refresh": creds["refresh"]},
@@ -146,7 +185,10 @@ class Client:
         rt = creds.get("refresh")
         if not rt:
             return False
-        r = self._http.post("/v1/auth/token/refresh/", json={"refresh": rt})
+        if creds.get("auth") == "sso":  # biniyog issued the pair, biniyog rotates it
+            r = self._http.post(f"{creds.get('issuer', '').rstrip('/')}/v1/auth/refresh/", json={"refresh": rt})
+        else:
+            r = self._http.post("/v1/auth/token/refresh/", json={"refresh": rt})
         if r.status_code != 200:
             return False
         data = _unwrap(r.json())

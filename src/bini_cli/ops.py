@@ -14,10 +14,15 @@ APPS = "/v1/fleet/apps/"
 
 # ── lookup ──────────────────────────────────────────────────────────────────
 def list_apps(c: Client) -> list[dict]:
+    return list_all(c, APPS)
+
+
+def list_all(c: Client, path: str) -> list[dict]:
+    """Every row of a list route, plain list or DRF pages."""
     out: list[dict] = []
     page = 1
     while True:
-        body = c.get(APPS, params={"page": page})
+        body = c.get(path, params={"page": page})
         if isinstance(body, list):
             return body
         out.extend(body.get("results") or [])

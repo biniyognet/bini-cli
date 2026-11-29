@@ -26,6 +26,8 @@ class FakeAPI:
         self.refresh_ok = True
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
+        if req.url.host == "auth.test":
+            return self.issuer(req)
         body = json.loads(req.content) if req.content else {}
         path, m = req.url.path, req.method
         self.calls.append((m, path, body))
@@ -75,6 +77,27 @@ class FakeAPI:
                 return httpx.Response(200, json={"replicas": body["replicas"]})
             if path.startswith(base) and m == "POST":
                 return httpx.Response(200, json={"success": True, "data": {"ok": True}})
+        return httpx.Response(404, json={"detail": "Not found."})
+
+    def issuer(self, req: httpx.Request) -> httpx.Response:
+        """biniyog SSO (api.biniyog.net stand-in): OIDC token + refresh. Its JWT works on binihost."""
+        from urllib.parse import parse_qs
+        path = req.url.path
+        if path == "/v1/auth/oidc/token/":
+            form = {k: v[0] for k, v in parse_qs(req.content.decode()).items()}
+            self.calls.append(("POST", "sso:token", form))
+            if form.get("code") != "code-1" or form.get("client_id") != "bini-cli" or not form.get("code_verifier"):
+                return httpx.Response(400, json={"error": "invalid_grant"})
+            self.valid_access.add("sso-acc-1")
+            return httpx.Response(200, json={"access_token": "sso-acc-1", "refresh_token": "sso-ref-1",
+                                             "token_type": "Bearer", "expires_in": 86400})
+        if path == "/v1/auth/refresh/":
+            body = json.loads(req.content)
+            self.calls.append(("POST", "sso:refresh", body))
+            if body.get("refresh") != "sso-ref-1":
+                return httpx.Response(401, json={"detail": "Token is invalid"})
+            self.valid_access = {"sso-acc-2"}
+            return httpx.Response(200, json={"access": "sso-acc-2", "refresh": "sso-ref-2"})
         return httpx.Response(404, json={"detail": "Not found."})
 
     def count(self, method, path):

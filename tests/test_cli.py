@@ -175,3 +175,150 @@ def test_create_without_id_and_import_summary(logged_in, tmp_path, monkeypatch):
     (tmp_path / "c.yml").write_text("services: {web: {image: nginx}}\n")
     r = runner.invoke(app, ["fleet", "import-compose", "new1", str(tmp_path / "c.yml")])
     assert "Compose imported (new: web)" in r.output, r.output
+
+
+# ── 0.2: browser SSO login ──────────────────────────────────────────────────
+def _browser(state_override=None, code="code-1"):
+    """Stands in for the user's browser: follows the authorize URL straight to the loopback."""
+    import threading
+    import urllib.request
+    from urllib.parse import parse_qs, urlencode, urlsplit
+    seen = {}
+
+    def open_url(url):
+        q = {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
+        seen.update(q, url=url)
+        back = q["redirect_uri"] + "?" + urlencode({"code": code, "state": state_override or q["state"]})
+        threading.Thread(target=lambda: urllib.request.urlopen(back, timeout=5).read(), daemon=True).start()
+    return open_url, seen
+
+
+def test_sso_login_pkce_loopback_saves_biniyog_pair(api):
+    open_url, seen = _browser()
+    with Client() as c:
+        me = c.sso_login(open_url, timeout=10, issuer="https://auth.test")
+    assert me["email"] == "t@example.com"
+    assert seen["client_id"] == "bini-cli" and seen["code_challenge_method"] == "S256"
+    assert seen["redirect_uri"].startswith("http://127.0.0.1:") and seen["redirect_uri"].endswith("/callback")
+    form = next(b for m, p, b in api.calls if p == "sso:token")
+    from bini_cli import sso
+    assert sso.challenge(form["code_verifier"]) == seen["code_challenge"]  # verifier matches the challenge
+    assert form["redirect_uri"] == seen["redirect_uri"]
+    creds = config.load()
+    assert creds["auth"] == "sso" and creds["access"] == "sso-acc-1" and creds["refresh"] == "sso-ref-1"
+    assert creds["email"] == "t@example.com"
+    assert stat.S_IMODE(os.stat(config.credentials_path()).st_mode) == 0o600
+
+
+def test_sso_login_state_mismatch_refused(api):
+    open_url, _ = _browser(state_override="someone-else")
+    with Client() as c:
+        try:
+            c.sso_login(open_url, timeout=10, issuer="https://auth.test")
+            raise AssertionError("must refuse")
+        except ApiError as e:
+            assert "did not match" in str(e)
+    assert not any(p == "sso:token" for _, p, _ in api.calls)  # no code exchange
+    assert not config.credentials_path().exists()
+
+
+def test_sso_session_refreshes_at_the_issuer(api):
+    config.save({"api": "https://api.test", "auth": "sso", "issuer": "https://auth.test",
+                 "email": "t@example.com", "access": "sso-acc-1", "refresh": "sso-ref-1"})
+    api.valid_access = {"sso-acc-2"}  # sso-acc-1 expired
+    r = runner.invoke(app, ["host", "fleet", "ls"])
+    assert r.exit_code == 0, r.output
+    assert api.count("POST", "sso:refresh") == 1 and api.count("POST", "/v1/auth/token/refresh/") == 0
+    assert config.load()["refresh"] == "sso-ref-2"
+
+
+def test_sso_logout_is_local_only(api):
+    config.save({"api": "https://api.test", "auth": "sso", "issuer": "https://auth.test",
+                 "access": "sso-acc-1", "refresh": "sso-ref-1"})
+    r = runner.invoke(app, ["logout"])
+    assert r.exit_code == 0
+    assert not config.credentials_path().exists()
+    assert api.calls == []  # never ends the user's other bini sessions
+
+
+def test_login_password_flag_keeps_old_flow(api):
+    r = runner.invoke(app, ["login", "--password"], input="t@example.com\npw\n")
+    assert r.exit_code == 0, r.output
+    assert config.load()["access"] == "acc-1" and "auth" not in config.load()
+
+
+def test_login_no_browser_prints_url(api, monkeypatch):
+    from bini_cli import api as api_mod
+    shown = []
+
+    def fake_sso(self, open_url, timeout=300, issuer=None):
+        open_url("https://auth.test/v1/auth/oidc/authorize/?x=1")
+        return {"email": "t@example.com"}
+    monkeypatch.setattr(api_mod.Client, "sso_login", fake_sso)
+    monkeypatch.setattr("webbrowser.open", lambda url: shown.append(url) or True)
+    r = runner.invoke(app, ["login", "--no-browser"])
+    assert r.exit_code == 0, r.output
+    assert "https://auth.test/v1/auth/oidc/authorize/?x=1" in r.output and shown == []
+    assert "Logged in as t@example.com" in r.output
+
+
+# ── 0.2: layout — core + host, 0.1 spellings still work ─────────────────────
+def test_host_fleet_and_old_fleet_alias_same_output(logged_in):
+    a = runner.invoke(app, ["host", "fleet", "ls"])
+    b = runner.invoke(app, ["fleet", "ls"])
+    assert a.exit_code == 0 and b.exit_code == 0
+    assert a.output == b.output and "shop" in a.output
+
+
+def test_host_quota_and_old_quota_alias(logged_in):
+    a = runner.invoke(app, ["host", "quota"])
+    b = runner.invoke(app, ["quota"])
+    assert a.exit_code == 0 and a.output == b.output and "Harbor" in a.output
+
+
+def test_aliases_hidden_from_top_help(api):
+    out = runner.invoke(app, ["--help"]).output
+    assert " host " in out and " mcp " in out
+    assert " fleet " not in out and " quota " not in out
+    assert "JARVIS" not in out and "crew" not in out.lower()
+
+
+def test_mcp_bare_and_host_both_start_host_server(monkeypatch):
+    from bini_cli import mcp_server
+    started = []
+    monkeypatch.setattr(mcp_server, "main", lambda: started.append(1))
+    assert runner.invoke(app, ["mcp"]).exit_code == 0
+    assert runner.invoke(app, ["mcp", "host"]).exit_code == 0
+    assert started == [1, 1]
+
+
+def test_account_shows_login_kind(logged_in):
+    r = runner.invoke(app, ["account"])
+    assert r.exit_code == 0, r.output
+    assert "t@example.com" in r.output and "email + password" in r.output
+
+
+def test_plugins_load_and_bad_plugin_does_not_break(monkeypatch):
+    import typer
+    from bini_cli import main as main_mod
+    good = typer.Typer()
+
+    @good.command("hello")
+    def hello():
+        typer.echo("hi from plugin")
+
+    class EP:
+        def __init__(self, name, obj):
+            self.name, self._obj = name, obj
+
+        def load(self):
+            if isinstance(self._obj, Exception):
+                raise self._obj
+            return self._obj
+    eps = [EP("demo", good), EP("broken", ImportError("x")), EP("host", typer.Typer())]
+    monkeypatch.setattr("importlib.metadata.entry_points", lambda group: eps if group == "bini.plugins" else [])
+    target = typer.Typer()
+    target.command("version")(lambda: None)
+    assert main_mod.load_plugins(target) == ["demo"]  # broken skipped, core name 'host' never replaced
+    r = runner.invoke(target, ["demo", "hello"])
+    assert r.output.strip() == "hi from plugin"
