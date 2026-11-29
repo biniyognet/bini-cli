@@ -8,7 +8,7 @@ or let an AI coding agent do it for you through MCP. Everything runs on **your o
 ## Install
 
 ```bash
-pip install "git+https://github.com/biniyognet/bini-cli.git"
+pip install "git+https://github.com/biniyognet/bini-cli.git@v0.3.0"
 # or: pipx install "git+https://github.com/biniyognet/bini-cli.git"
 bini --help
 ```
@@ -142,3 +142,11 @@ If `bini` isn't on the agent's PATH, use the full path from `which bini`.
 ## Help
 
 `bini <command> --help` · support: [binihost.com](https://binihost.com)
+
+## Security
+
+Found a vulnerability? See [SECURITY.md](SECURITY.md).
+
+## License
+
+MIT, see [LICENSE](LICENSE).
