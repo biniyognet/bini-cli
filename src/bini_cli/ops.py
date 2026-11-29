@@ -210,6 +210,58 @@ def build(c: Client, ref: str, repo: str, branch: str | None = None, dockerfile:
     return {"build_id": b.get("id"), "status": b.get("status"), "app": a.get("name")}
 
 
+SOURCE_MAX_BYTES = 100 * 1024 * 1024  # the server's upload cap
+SOURCE_SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", ".DS_Store"}
+
+
+def _tar_source(src: Path) -> bytes:
+    """tar.gz of a source folder for an upload build; skips VCS, deps and .env files."""
+    import io
+    import tarfile
+
+    def keep(ti: tarfile.TarInfo):
+        parts = Path(ti.name).parts
+        if any(p in SOURCE_SKIP for p in parts) or (parts and parts[-1].startswith(".env")):
+            return None
+        return ti
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for f in sorted(src.iterdir()):
+            tf.add(f, arcname=f.name, filter=keep)
+    return buf.getvalue()
+
+
+def build_source(c: Client, ref: str, source: str | Path, dockerfile: str = "Dockerfile") -> dict:
+    """Upload a local folder (or a ready .tar.gz) and build its Dockerfile on binihost. Returns the build id."""
+    src = Path(source).expanduser()
+    if not src.exists():
+        raise FileNotFoundError(2, "No such file", str(src))
+    if src.is_dir():
+        if not (src / (dockerfile or "Dockerfile")).exists():
+            raise ApiError(f"No {dockerfile or 'Dockerfile'} in {src}.")
+        data = _tar_source(src)
+    elif src.name.endswith((".tar.gz", ".tgz")):
+        data = src.read_bytes()
+    else:
+        raise ApiError("Give a folder or a .tar.gz as the source.")
+    if len(data) > SOURCE_MAX_BYTES:
+        raise ApiError(f"Source is {len(data) // (1024 * 1024)} MB; the limit is 100 MB. "
+                       "Leave out build outputs and data, or ship a prebuilt image with --image.")
+    a = resolve_app(c, ref)
+    b = c.post(f"{APPS}{a['id']}/build-upload/", files={"file": ("source.tar.gz", data)},
+               data={"dockerfile_path": dockerfile or "Dockerfile"}, timeout=300)
+    return {"build_id": b.get("id"), "status": b.get("status"), "app": a.get("name"), "bytes": len(data)}
+
+
+def deploy_image(c: Client, ref: str, image: str) -> dict:
+    """Deploy a ready image (public, or one an earlier binihost build made). No build."""
+    a = resolve_app(c, ref)
+    d = c.post(f"{APPS}{a['id']}/deploy-image/", json={"image": image.strip()})
+    return {"deployment_id": (d or {}).get("id"), "status": (d or {}).get("status"), "image": image.strip(),
+            "app": a.get("name")}
+
+
 def build_status(c: Client, ref: str, build_id: int, log_lines: int = 40) -> dict:
     a = resolve_app(c, ref)
     r = c.get(f"{APPS}{a['id']}/builds/{int(build_id)}/logs/")
@@ -254,11 +306,15 @@ def wait_healthy(c: Client, ref: str, timeout_s: float = 240, poll_s: float = 5,
         sleep(poll_s)
 
 
-def ship(c: Client, name: str, repo: str, port: int | None = None, branch: str | None = None,
+def ship(c: Client, name: str, repo: str | None = None, port: int | None = None, branch: str | None = None,
          dockerfile: str = "Dockerfile", ram: str | None = None, health_path: str | None = None,
          timeout_s: float = 900, sleep: Callable[[float], None] = time.sleep,
-         on_step: Callable[[str], None] | None = None) -> dict:
-    """Host or rehost a repo in one go: (create) → configure → build → deploy → wait healthy."""
+         on_step: Callable[[str], None] | None = None, source: str | Path | None = None,
+         image: str | None = None) -> dict:
+    """Host or rehost in one go: (create) → configure → build → deploy → wait healthy.
+    The code comes from exactly one of: repo (public git), source (local folder) or image (no build)."""
+    if sum(x is not None and x != "" for x in (repo, source, image)) != 1:
+        raise ApiError("Give exactly one of: a git repo, --source DIR, or --image REF.")
     step = on_step or (lambda _s: None)
     end = time.monotonic() + timeout_s
     try:
@@ -275,8 +331,18 @@ def ship(c: Client, name: str, repo: str, port: int | None = None, branch: str |
         configure(c, ref, port, health_path)
     if ram:
         resources(c, ref, None, ram)
-    b = build(c, ref, repo, branch, dockerfile)
-    step(f"Build {b['build_id']} started")
+    if image:
+        deploy_image(c, ref, image)
+        step(f"Deploying {image.strip()}")
+        h = wait_healthy(c, ref, timeout_s=max(30, end - time.monotonic()), sleep=sleep)
+        return {"ok": bool(h["healthy"]), "stage": "running" if h["healthy"] else "deploy",
+                "image": image.strip(), **h}
+    if source:
+        b = build_source(c, ref, source, dockerfile)
+        step(f"Uploaded {b['bytes'] // 1024} KB — build {b['build_id']} started")
+    else:
+        b = build(c, ref, repo, branch, dockerfile)
+        step(f"Build {b['build_id']} started")
     st = wait_build(c, ref, b["build_id"], timeout_s=max(0, end - time.monotonic()), sleep=sleep)
     if st["status"] != "success":
         return {"ok": False, "stage": "build", **st}

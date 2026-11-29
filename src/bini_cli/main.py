@@ -440,7 +440,11 @@ def fleet_wait(app_ref: str = typer.Argument(..., metavar="APP"),
 
 @fleet.command("ship")
 def fleet_ship(name: str = typer.Argument(..., help="Fleet name (created if new)"),
-               repo: str = typer.Argument(..., help="Public https git URL"),
+               repo: Optional[str] = typer.Argument(None, help="Public https git URL"),
+               source: Optional[str] = typer.Option(None, "--source", "-s",
+                                                    help="Local folder (or .tar.gz) to upload and build instead of a repo"),
+               image: Optional[str] = typer.Option(None, "--image",
+                                                   help="Ready image to run, no build (e.g. ghcr.io/you/app:1.0)"),
                port: Optional[int] = typer.Option(None, "--port"),
                branch: Optional[str] = typer.Option(None, "--branch", "-b"),
                dockerfile: str = typer.Option("Dockerfile", "--dockerfile"),
@@ -448,9 +452,11 @@ def fleet_ship(name: str = typer.Argument(..., help="Fleet name (created if new)
                health: Optional[str] = typer.Option(None, "--health", help="Health path"),
                timeout: int = typer.Option(900, "--timeout"),
                as_json: bool = JSON_OPT):
-    """Host or rehost a git repo in one step: build → deploy → wait healthy → URL."""
+    """Host or rehost in one step: build → deploy → wait healthy → URL.
+    Code from a git repo, a local folder (--source .) or a ready image (--image)."""
     r = _run(ops.ship, name, repo, port=port, branch=branch, dockerfile=dockerfile, ram=ram,
-             health_path=health, timeout_s=timeout, on_step=None if as_json else _step)
+             health_path=health, timeout_s=timeout, on_step=None if as_json else _step,
+             source=source, image=image)
     if as_json:
         return _out(r)
     if r["ok"]:

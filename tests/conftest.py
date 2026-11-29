@@ -91,6 +91,12 @@ class FakeAPI:
                 return httpx.Response(200, json={**a, **body})
             if path == base + "build/" and m == "POST":
                 return httpx.Response(201, json={"id": 41, "app": a["id"], "status": "pending"})
+            if path == base + "build-upload/" and m == "POST":
+                return httpx.Response(201, json={"id": 41, "app": a["id"], "status": "pending"})
+            if path == base + "deploy-image/" and m == "POST":
+                if " " in body.get("image", " "):
+                    return httpx.Response(400, json={"error": "Invalid image reference"})
+                return httpx.Response(201, json={"id": 77, "status": "pending"})
             if path == base + "builds/41/logs/":
                 status = self.build_polls.pop(0) if len(self.build_polls) > 1 else self.build_polls[0]
                 return httpx.Response(200, json={"logs": "step 1\nstep 2\n" + status, "status": status,

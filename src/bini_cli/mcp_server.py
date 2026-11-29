@@ -14,6 +14,7 @@ from .api import ApiError, Client
 mcp = FastMCP("bini", instructions=(
     "Host the logged-in user's apps on binihost.com (run `bini login` first). Call guide() for the full steps. "
     "App with a Dockerfile in a public git repo: quota → ship(name, repo, port) → url; rehost = ship again. "
+    "Local folder or private code: ship(name, source=<path>, port). Ready image: ship(name, image=<ref>, port). "
     "Compose stack: create_fleet → import_compose → set_env → deploy → wait_healthy. "
     "Static build: create_site once, then push_site(site, 'dist'). Not healthy → logs(app). "
     "Never put secret values in chat; set_env takes them from the user's .env text. "
@@ -127,14 +128,15 @@ def configure(app: str, port: int | None = None, health_path: str | None = None)
 
 
 @mcp.tool()
-def ship(name: str, repo: str, port: int | None = None, branch: str | None = None,
+def ship(name: str, repo: str | None = None, port: int | None = None, branch: str | None = None,
          dockerfile: str = "Dockerfile", ram: str | None = None, health_path: str | None = None,
-         timeout_s: int = 840) -> Any:
-    """Host or rehost a public git repo in one call: create the fleet if new, build its Dockerfile
-    on binihost, deploy, wait until healthy. Returns ok, stage, url, image, and log_tail on a build
-    failure. Call it again with the same name to rehost after you push new commits."""
+         timeout_s: int = 840, source: str | None = None, image: str | None = None) -> Any:
+    """Host or rehost in one call: create the fleet if new, build its Dockerfile on binihost, deploy,
+    wait until healthy. Code from exactly one of: repo (public git URL), source (local folder path,
+    uploaded) or image (ready image, no build). Returns ok, stage, url, image, and log_tail on a build
+    failure. Call it again with the same name to rehost after a change."""
     return _call(ops.ship, name, repo, port=port, branch=branch, dockerfile=dockerfile, ram=ram,
-                 health_path=health_path, timeout_s=timeout_s)
+                 health_path=health_path, timeout_s=timeout_s, source=source, image=image)
 
 
 @mcp.tool()
@@ -142,6 +144,19 @@ def build(app: str, repo: str, branch: str | None = None, dockerfile: str = "Doc
     """Start a build of a public git repo's Dockerfile on binihost. Returns build_id at once;
     follow with wait_build, then deploy and wait_healthy."""
     return _call(ops.build, app, repo, branch, dockerfile)
+
+
+@mcp.tool()
+def build_source(app: str, source: str, dockerfile: str = "Dockerfile") -> Any:
+    """Upload a local folder (or .tar.gz, ≤100 MB; .git, node_modules and .env are left out) and build
+    its Dockerfile on binihost. Returns build_id at once; follow with wait_build, deploy, wait_healthy."""
+    return _call(ops.build_source, app, source, dockerfile)
+
+
+@mcp.tool()
+def deploy_image(app: str, image: str) -> Any:
+    """Run a ready image on a fleet without building (a public image, or one an earlier binihost build made). Follow with wait_healthy."""
+    return _call(ops.deploy_image, app, image)
 
 
 @mcp.tool()
