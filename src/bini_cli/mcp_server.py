@@ -12,7 +12,7 @@ from . import ops
 from .api import ApiError, Client
 
 mcp = FastMCP("bini", instructions=(
-    "Host the logged-in user's apps on binihost.com (run `bini login` first). "
+    "Host the logged-in user's apps on binihost.com (run `bini login` first). Call guide() for the full steps. "
     "App with a Dockerfile in a public git repo: quota → ship(name, repo, port) → url; rehost = ship again. "
     "Compose stack: create_fleet → import_compose → set_env → deploy → wait_healthy. "
     "Static build: create_site once, then push_site(site, 'dist'). Not healthy → logs(app). "
@@ -182,6 +182,57 @@ def push_site(site: str, path: str) -> Any:
 def delete_fleet(app: str, confirm: str) -> Any:
     """Delete a fleet permanently. confirm must be the exact fleet name."""
     return _call(ops.delete, app, confirm)
+
+
+# ── guides: one tool (every client), one resource, step-by-step prompts ──────
+@mcp.tool()
+def guide() -> str:
+    """How to host on binihost with these tools: which path to pick, the steps, and the rules.
+    Read this first when you are unsure."""
+    return ops.guide()
+
+
+@mcp.resource("bini://guide", name="guide", description="Hosting guide for AI agents", mime_type="text/markdown")
+def guide_resource() -> str:
+    return ops.guide()
+
+
+@mcp.prompt(title="Host a git repo on binihost")
+def host_repo(repo: str, name: str = "", port: str = "") -> str:
+    """Host (or rehost) an app that has a Dockerfile in a public git repo."""
+    return (f"Host {repo} on binihost with the bini tools.\n"
+            "1. quota(): check there is room for a fleet.\n"
+            "2. Make sure the latest code is committed and pushed (binihost builds from git).\n"
+            f"3. Find the port the app listens on (Dockerfile EXPOSE / PORT){'' if not port else f': use {port}'}.\n"
+            f"4. ship(name={name or '<short app name>'!r}, repo={repo!r}, port=<port>).\n"
+            "5. ok → give me the url. stage 'build' → read log_tail, fix, push, ship again. "
+            "stage 'deploy' → logs(app), fix (port / env), ship again.\n"
+            "Never print secret values. Call guide() if unsure.")
+
+
+@mcp.prompt(title="Rehost after new commits")
+def rehost(name: str) -> str:
+    """Rebuild and redeploy an existing fleet from its repo."""
+    return (f"Rehost fleet {name!r}: show_fleet({name!r}) to see it, push the latest commits, then call "
+            f"ship({name!r}, <same repo>) and wait for ok. If it fails, read log_tail or logs({name!r}), fix, retry once, "
+            "then tell me what is wrong.")
+
+
+@mcp.prompt(title="Publish a static site")
+def publish_site(site: str, build_dir: str = "dist") -> str:
+    """Build a static front end and push it to an Ensign site."""
+    return (f"Publish the static site {site!r}: list_sites(), and if it is missing create_site({site!r}). "
+            f"Run the project's build (e.g. npm run build) so {build_dir}/index.html is fresh, then "
+            f"push_site({site!r}, {build_dir!r}) and give me the live_url.")
+
+
+@mcp.prompt(title="Deploy a docker-compose stack")
+def compose_stack(name: str, compose_file: str = "docker-compose.yml") -> str:
+    """Deploy several services from a compose file."""
+    return (f"Deploy {compose_file} as fleet {name!r}: quota(); create_fleet({name!r}) if new; "
+            f"import_compose({name!r}, <text of {compose_file}>); if there is a .env, set_env({name!r}, <its text>) "
+            f"without echoing values; deploy({name!r}); wait_healthy({name!r}); give me the url. "
+            "Images must already be pushed to a registry; compose 'build:' entries are not built.")
 
 
 def main() -> None:

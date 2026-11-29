@@ -102,12 +102,22 @@ Older spellings still work: `bini fleet …` = `bini host fleet …`, `bini quot
 `bini mcp host` (or just `bini mcp`) runs an MCP server on stdio with the same actions as tools:
 `quota`, `list_fleets`, `show_fleet`, `create_fleet`, `import_compose`, `set_env`, `deploy`,
 `scale`, `resources`, `start`, `stop`, `restart`, `logs`, `delete_fleet`,
-`ship`, `build`, `wait_build`, `wait_healthy`, `configure`, `list_sites`, `create_site`, `push_site`.
+`ship`, `build`, `wait_build`, `wait_healthy`, `configure`, `list_sites`, `create_site`, `push_site`, `guide`.
 `delete_fleet` only works with `confirm` set to the exact fleet name.
 
 With these tools an agent can host and rehost on its own. Ask it, for example, *"host this repo on
-binihost"* or *"rebuild the static site and push it"*. Copy [AGENTS.md](AGENTS.md) into your project so
-the agent knows the steps.
+binihost"* or *"rebuild the static site and push it"*.
+
+The server carries its own guide, so the agent doesn't need extra setup:
+
+| What | How the agent gets it |
+|---|---|
+| Full guide (paths, steps, rules) | `guide` tool · `bini://guide` resource |
+| Step-by-step prompts | `host_repo(repo, name, port)` · `rehost(name)` · `publish_site(site, build_dir)` · `compose_stack(name, compose_file)` |
+| Same guide as a project file | `bini guide > AGENTS.md` (or into Antigravity rules / `CLAUDE.md`) |
+
+In Claude Code the prompts show up as `/mcp__bini__host_repo` and so on. In Antigravity, pick them from the
+MCP prompt list, or just say *"use the bini guide"*.
 
 Log in once with `bini login`, then:
 

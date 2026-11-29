@@ -127,3 +127,23 @@ def test_ensign_create_derives_slug(logged_in):
     with Client() as c:
         ops.ensign_create(c, "My Docs!")
     assert ("POST", "/v1/ensign/sites/", {"name": "My Docs!", "slug": "my-docs"}) in logged_in.calls
+
+
+def test_guide_is_packaged_and_matches_repo_copy():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / "AGENTS.md"
+    assert ops.guide() == root.read_text(encoding="utf-8")
+    r = runner.invoke(app, ["guide"])
+    assert r.exit_code == 0 and "ship(name, repo, port)" in r.output
+
+
+def test_mcp_guide_tool_resource_and_prompts():
+    import asyncio
+    m = mcp_server.mcp
+    assert "ship(" in mcp_server.guide()
+    assert "bini://guide" in {str(x.uri) for x in asyncio.run(m.list_resources())}
+    prompts = {p.name for p in asyncio.run(m.list_prompts())}
+    assert {"host_repo", "rehost", "publish_site", "compose_stack"} <= prompts
+    got = asyncio.run(m.get_prompt("host_repo", {"repo": "https://github.com/a/b", "port": "3000"}))
+    text = got.messages[0].content.text
+    assert "ship(" in text and "https://github.com/a/b" in text and "3000" in text

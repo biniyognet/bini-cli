@@ -348,6 +348,13 @@ def ensign_push(c: Client, ref: str, path: str | Path) -> dict:
             if r.get(k) is not None}
 
 
+# ── agent guide ─────────────────────────────────────────────────────────────
+def guide() -> str:
+    """The hosting guide for AI agents (same text as AGENTS.md in the repo)."""
+    from importlib.resources import files
+    return files("bini_cli").joinpath("AGENTS.md").read_text(encoding="utf-8")
+
+
 # ── logs (websocket) ────────────────────────────────────────────────────────
 def _ws_url(c: Client, app_id: int, service: str | None, tail: int, token: str) -> str:
     base = c.base_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)

@@ -33,7 +33,7 @@ app.add_typer(mcp_app, name="mcp")
 # 0.1 spelling, kept working: `bini fleet …`, `bini quota`, `bini mcp`
 app.add_typer(fleet, name="fleet", hidden=True)
 
-CORE_NAMES = {"login", "logout", "whoami", "account", "version", "host", "mcp", "fleet", "quota"}
+CORE_NAMES = {"login", "logout", "whoami", "account", "version", "guide", "host", "mcp", "fleet", "quota"}
 
 JSON_OPT = typer.Option(False, "--json", help="Print raw JSON.")
 
@@ -185,6 +185,12 @@ def quota(as_json: bool = JSON_OPT):
 
 
 app.command("quota", hidden=True)(quota)
+
+
+@app.command()
+def guide():
+    """Print the hosting guide for AI agents (save it: bini guide > AGENTS.md)."""
+    typer.echo(ops.guide(), nl=False)
 
 
 @app.command()

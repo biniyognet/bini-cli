@@ -1,7 +1,10 @@
 # Hosting on binihost — notes for AI agents
 
-Copy this file into your project (as `AGENTS.md`, or into Antigravity rules / `CLAUDE.md`).
 The `bini` MCP server must be connected, and the user must have run `bini login` once.
+You can get this guide any time: the `guide()` tool, the `bini://guide` resource, or `bini guide > AGENTS.md`
+(to save it into a project, Antigravity rules or `CLAUDE.md`).
+
+Ready-made prompts in the MCP server: `host_repo`, `rehost`, `publish_site`, `compose_stack`.
 
 ## Pick the path
 
@@ -9,7 +12,9 @@ The `bini` MCP server must be connected, and the user must have run `bini login`
 |---|---|
 | A `Dockerfile`, pushed to a **public** git repo | `ship(name, repo, port)` |
 | A static build (`npm run build` → `dist/`) | `create_site` once, then `push_site(site, "dist")` |
-| A `docker-compose.yml` with several services | `create_fleet` → `import_compose` → `set_env` → `deploy` → `wait_healthy` |
+| A `docker-compose.yml` with several services, images already in a registry | `create_fleet` → `import_compose` → `set_env` → `deploy` → `wait_healthy` |
+
+Compose `build:` entries are not built. Push the images first, or host each service with a Dockerfile through `ship`.
 
 ## Host or rehost a Dockerfile app
 
