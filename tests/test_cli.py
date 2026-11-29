@@ -280,7 +280,9 @@ def test_aliases_hidden_from_top_help(api):
     out = runner.invoke(app, ["--help"]).output
     assert " host " in out and " mcp " in out
     assert " fleet " not in out and " quota " not in out
-    assert "JARVIS" not in out and "crew" not in out.lower()
+    import typer.main
+    visible = {n for n, c in typer.main.get_command(app).commands.items() if not c.hidden}
+    assert visible == {"login", "logout", "whoami", "account", "host", "mcp", "guide", "version"}
 
 
 def test_mcp_bare_and_host_both_start_host_server(monkeypatch):
