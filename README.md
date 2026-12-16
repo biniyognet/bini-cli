@@ -8,7 +8,7 @@ or let an AI coding agent do it for you through MCP. Everything runs on **your o
 ## Install
 
 ```bash
-pip install "git+https://github.com/biniyognet/bini-cli.git@v0.3.0"
+pip install "git+https://github.com/biniyognet/bini-cli.git@v0.4.0"
 # or: pipx install "git+https://github.com/biniyognet/bini-cli.git"
 bini --help
 ```
@@ -103,7 +103,20 @@ Older spellings still work: `bini fleet …` = `bini host fleet …`, `bini quot
 `quota`, `list_fleets`, `show_fleet`, `create_fleet`, `import_compose`, `set_env`, `deploy`,
 `scale`, `resources`, `start`, `stop`, `restart`, `logs`, `delete_fleet`,
 `ship`, `build`, `wait_build`, `wait_healthy`, `configure`, `list_sites`, `create_site`, `push_site`, `guide`.
-`delete_fleet` only works with `confirm` set to the exact fleet name.
+
+New in 0.4.0:
+
+| Area | Tools |
+|---|---|
+| Static-site custom domains | `site_domains`, `add_site_domain`, `verify_site_domain`, `remove_site_domain` |
+| Static-site history | `site_deployments` |
+| Fleet history | `fleet_deployments`, `fleet_builds`, `build_log` |
+| Fleet custom domains | `fleet_domains`, `verify_fleet_domain` |
+| Billing | `plans`, `usage`, `wallet` |
+
+`start`, `stop`, `restart`, `scale`, `add_site_domain` and `remove_site_domain` first return a preview
+(`confirmed: false`). The agent asks you, then calls again with `confirm=true`.
+`scale` without `service` scales a single-app fleet. `delete_fleet` only works with `confirm` set to the exact fleet name.
 
 With these tools an agent can host and rehost on its own. Ask it, for example, *"host this repo on
 binihost"* or *"rebuild the static site and push it"*.

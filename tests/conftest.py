@@ -26,7 +26,10 @@ class FakeAPI:
         self.refresh_ok = True
         self.build_polls = ["pending", "building", "success"]  # status per logs call
         self.health_polls = [("deploying", 0, 1), ("running", 1, 1)]
-        self.sites = [{"id": 5, "name": "Docs", "slug": "docs", "status": "live"},
+        self.site_domains = {5: [{"id": 31, "domain": "www.example.com", "status": "pending",
+                                  "created_at": "2026-12-16", "verified_at": None}]}
+        self.sites = [{"id": 5, "name": "Docs", "slug": "docs", "status": "live",
+                       "live_url": "https://docs.binihost.com"},
                       {"id": 6, "name": "Old", "slug": "old", "status": "suspended"}]
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
@@ -78,7 +81,39 @@ class FakeAPI:
         if path == "/v1/ensign/sites/" and m == "POST":
             return httpx.Response(201, json={"id": 12, "name": body["name"], "slug": body.get("slug", "new"),
                                              "status": "draft"})
+        if path == "/v1/billing/plans/":
+            return httpx.Response(200, json=[
+                {"id": 1, "slug": "harbor", "name": "Harbor", "service_type": "fleet", "price_monthly": "0.00",
+                 "aws_equivalent": "t3.micro", "sort_order": 1, "is_active": True},
+                {"id": 2, "slug": "old", "name": "Old", "service_type": "fleet", "is_active": False}])
+        if path == "/v1/billing/wallet/":
+            return httpx.Response(200, json={"success": True, "data": {
+                "id": 3, "balance": "120.00", "auto_reload": False, "auto_reload_amount": "0.00",
+                "low_balance_alert_threshold": "50.00", "recent_transactions": [
+                    {"id": 8, "amount": "100.00", "type": "topup", "description": "Top-up",
+                     "razorpay_payment_id": "pay_X", "created_at": "2026-12-01"}]}})
         for st in self.sites:
+            sb = f"/v1/ensign/sites/{st['id']}/"
+            if path == sb + "deployments/":
+                return httpx.Response(200, json=[{"id": 2, "version": 2, "source_hash": "abc", "status": "live",
+                                                  "deployed_at": "2026-12-15", "preview_url": None},
+                                                 {"id": 1, "version": 1, "source_hash": "def", "status": "old",
+                                                  "deployed_at": "2026-12-14", "preview_url": None}])
+            doms = self.site_domains.setdefault(st["id"], [])
+            if path == sb + "domains/" and m == "GET":
+                return httpx.Response(200, json={"domains": doms, "used": len(doms), "limit": 1,
+                                                 "fleet_app_limit": 1, "extra_price_monthly": 10})
+            if path == sb + "domains/" and m == "POST":
+                d = {"id": 32, "domain": body["domain"], "status": "pending", "created_at": "2026-12-16",
+                     "verified_at": None}
+                doms.append(d)
+                return httpx.Response(201, json=d)
+            for d in doms:
+                if path == f"{sb}domains/{d['id']}/verify/" and m == "POST":
+                    return httpx.Response(200, json={**d, "status": "active", "verified_at": "2026-12-16"})
+                if path == f"{sb}domains/{d['id']}/" and m == "DELETE":
+                    doms.remove(d)
+                    return httpx.Response(204)
             if path == f"/v1/ensign/sites/{st['id']}/deploy/" and m == "POST":
                 return httpx.Response(201, json={"deployment_id": 1, "version": 3, "storage_bytes": 10,
                                                  "live_url": f"https://{st['slug']}.binihost.com",
@@ -100,6 +135,20 @@ class FakeAPI:
                 return httpx.Response(200, json={"status": status, "ready_replicas": ready, "replicas": want})
             if path == base and m == "DELETE":
                 return httpx.Response(204)
+            if path == base + "deployments/":
+                return httpx.Response(200, json=[{"id": 60, "app": a["id"], "build": 41, "status": "success",
+                                                  "deployed_at": "2026-12-16", "created_at": "2026-12-16"}])
+            if path == base + "builds/":
+                return httpx.Response(200, json=[{"id": 41, "app": a["id"], "status": "success",
+                                                  "build_log": "x" * 5000, "image_tag": "ghcr.io/internal/x:41",
+                                                  "started_at": "s", "finished_at": "f", "dockerfile_path": "Dockerfile",
+                                                  "build_context": "https://github.com/a/b", "created_at": "c"}])
+            if path == base + "domains/":
+                return httpx.Response(200, json=[{"id": 90, "domain": "app.example.com", "status": "pending",
+                                                  "created_at": "c", "verified_at": None}])
+            if path == base + "domains/90/verify/" and m == "POST":
+                return httpx.Response(200, json={"id": 90, "domain": "app.example.com", "status": "active",
+                                                 "created_at": "c", "verified_at": "v"})
             if path == base + "services/":
                 return httpx.Response(200, json=self.services.get(a["id"], []))
             if path.startswith(base + "services/") and m == "PATCH":

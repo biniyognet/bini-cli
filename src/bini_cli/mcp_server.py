@@ -17,7 +17,9 @@ mcp = FastMCP("bini", instructions=(
     "Compose stack: create_fleet → import_compose → set_env → deploy → wait_healthy. "
     "Static build: create_site once, then push_site(site, 'dist'). Not healthy → logs(app). "
     "Never put secret values in chat; set_env takes them from the user's .env text. "
-    "A fleet can be named by name or id. delete_fleet needs confirm=<exact fleet name>."))
+    "A fleet can be named by name or id. delete_fleet needs confirm=<exact fleet name>. "
+    "start/stop/restart/scale and adding or removing a custom domain preview first: ask the user, "
+    "then repeat with confirm=true."))
 
 
 def _call(fn: Callable, *a, **kw) -> Any:
@@ -28,6 +30,10 @@ def _call(fn: Callable, *a, **kw) -> Any:
         return {"error": str(e)}
     except OSError as e:
         return {"error": f"Can't reach binihost.com ({e.__class__.__name__})"}
+
+
+def _preview(what: str) -> dict:
+    return {"confirmed": False, "would": what, "next": "Ask the user; if they agree, call again with confirm=true."}
 
 
 def _with_text_file(fn: Callable, ref: str, text: str, suffix: str) -> Any:
@@ -84,9 +90,15 @@ def deploy(app: str) -> Any:
 
 
 @mcp.tool()
-def scale(app: str, service: str, replicas: int) -> Any:
-    """Set the replica count of one service in a fleet."""
-    return _call(ops.scale, app, service, replicas)
+def scale(app: str, replicas: int, service: str | None = None, confirm: bool = False) -> Any:
+    """Set the replica count: one service of a compose fleet (service=name), or the whole single-app fleet.
+    Without confirm=true it only says what would change; ask the user, then call again with confirm=true."""
+    what = f"scale {service + ' in ' if service else ''}fleet '{app}' to {replicas} replica(s)"
+    if not confirm:
+        return _preview(what)
+    if service:
+        return _call(ops.scale, app, service, replicas)
+    return _call(ops.scale_app, app, replicas)
 
 
 @mcp.tool()
@@ -96,20 +108,26 @@ def resources(app: str, cpu: str | None = None, ram: str | None = None) -> Any:
 
 
 @mcp.tool()
-def start(app: str) -> Any:
-    """Start a stopped fleet."""
+def start(app: str, confirm: bool = False) -> Any:
+    """Start a stopped fleet. Without confirm=true it only says what would happen; ask the user, then confirm=true."""
+    if not confirm:
+        return _preview(f"start fleet '{app}'")
     return _call(ops.lifecycle, "start", app)
 
 
 @mcp.tool()
-def stop(app: str) -> Any:
-    """Stop a fleet."""
+def stop(app: str, confirm: bool = False) -> Any:
+    """Stop a fleet (it goes offline). Without confirm=true it only says what would happen; ask the user, then confirm=true."""
+    if not confirm:
+        return _preview(f"stop fleet '{app}'")
     return _call(ops.lifecycle, "stop", app)
 
 
 @mcp.tool()
-def restart(app: str) -> Any:
-    """Restart a fleet."""
+def restart(app: str, confirm: bool = False) -> Any:
+    """Restart a fleet (brief downtime on one replica). Without confirm=true it only says what would happen; ask the user, then confirm=true."""
+    if not confirm:
+        return _preview(f"restart fleet '{app}'")
     return _call(ops.lifecycle, "restart", app)
 
 
@@ -176,6 +194,91 @@ def push_site(site: str, path: str) -> Any:
     """Publish a static build: path = a local folder with index.html (e.g. dist/ after `npm run build`),
     a .zip/.tar.gz, or one .html file. Returns version and live_url."""
     return _call(ops.ensign_push, site, path)
+
+
+@mcp.tool()
+def site_deployments(site: str, limit: int = 20) -> Any:
+    """Publish history of a static site, newest first (version, status, deployed_at)."""
+    return _call(ops.site_deployments, site, limit)
+
+
+@mcp.tool()
+def site_domains(site: str) -> Any:
+    """Custom domains on a static site (status pending/verified/active/failed), the CNAME target, and
+    how many domains the plan allows."""
+    return _call(ops.site_domains, site)
+
+
+@mcp.tool()
+def add_site_domain(site: str, domain: str, confirm: bool = False) -> Any:
+    """Attach a custom domain (e.g. www.example.com) to a static site. Returns the DNS CNAME to create;
+    then call verify_site_domain. Without confirm=true it only previews."""
+    if not confirm:
+        return _preview(f"attach {domain} to site '{site}'")
+    return _call(ops.site_domain_add, site, domain)
+
+
+@mcp.tool()
+def verify_site_domain(site: str, domain: str) -> Any:
+    """Check the CNAME of a custom domain on a static site and turn it on once it points right."""
+    return _call(ops.site_domain_verify, site, domain)
+
+
+@mcp.tool()
+def remove_site_domain(site: str, domain: str, confirm: bool = False) -> Any:
+    """Detach a custom domain from a static site (the domain stops serving it).
+    Without confirm=true it only previews."""
+    if not confirm:
+        return _preview(f"remove {domain} from site '{site}'")
+    return _call(ops.site_domain_remove, site, domain)
+
+
+@mcp.tool()
+def fleet_deployments(app: str, limit: int = 20) -> Any:
+    """Deploy history of a fleet, newest first (id, build, status, deployed_at)."""
+    return _call(ops.fleet_deployments, app, limit)
+
+
+@mcp.tool()
+def fleet_builds(app: str, limit: int = 20) -> Any:
+    """Build history of a fleet, newest first (id, status, repo, started/finished)."""
+    return _call(ops.fleet_builds, app, limit)
+
+
+@mcp.tool()
+def build_log(app: str, build_id: int, lines: int = 200) -> Any:
+    """Status, image and the last lines of one build's log."""
+    return _call(ops.build_status, app, build_id, log_lines=lines)
+
+
+@mcp.tool()
+def fleet_domains(app: str) -> Any:
+    """Custom domains on a fleet and their status."""
+    return _call(ops.fleet_domains, app)
+
+
+@mcp.tool()
+def verify_fleet_domain(app: str, domain: str) -> Any:
+    """Check the DNS of a fleet's custom domain and turn it on once it points right."""
+    return _call(ops.fleet_domain_verify, app, domain)
+
+
+@mcp.tool()
+def plans() -> Any:
+    """binihost plans with prices and limits."""
+    return _call(ops.plans)
+
+
+@mcp.tool()
+def usage() -> Any:
+    """Raw usage and limits of your account (quota() is the friendlier summary)."""
+    return _call(ops.usage)
+
+
+@mcp.tool()
+def wallet() -> Any:
+    """Wallet balance, auto-reload settings and the last 10 transactions."""
+    return _call(ops.wallet)
 
 
 @mcp.tool()

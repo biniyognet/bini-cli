@@ -44,8 +44,19 @@ If a long call times out in your client, use the steps instead:
 2. `push_site(site="my-docs", path="dist")` — the folder must contain `index.html`.
 3. Tell the user the `live_url`. Each push makes a new version.
 
+## Custom domains, history, billing
+
+- Static site on its own domain: `add_site_domain(site, "www.example.com", confirm=true)` → tell the user
+  the CNAME it returns → once they have added it, `verify_site_domain(site, domain)`.
+  `site_domains(site)` shows status and how many domains the plan allows.
+- Fleet domains: `fleet_domains(app)`, then `verify_fleet_domain(app, domain)` after DNS is set.
+- What happened: `fleet_deployments(app)`, `fleet_builds(app)`, `build_log(app, build_id)`, `site_deployments(site)`.
+- Money: `plans()`, `usage()`, `wallet()`. Top-ups happen on binihost.com/billing, not here.
+
 ## Rules
 
 - Change only fleets and sites the user named. `delete_fleet` needs `confirm` = the exact name. Ask the user first.
+- `start`, `stop`, `restart`, `scale`, `add_site_domain` and `remove_site_domain` answer with a preview
+  (`confirmed: false`) until you pass `confirm=true`. Show the user the `would` line and get a yes first.
 - A plan-limit error is one line, e.g. "Harbor allows 1 fleet". Tell the user; don't retry.
 - Private repos can't be built yet. Ask the user to make the repo public, or use a public mirror.

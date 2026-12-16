@@ -348,6 +348,120 @@ def ensign_push(c: Client, ref: str, path: str | Path) -> dict:
             if r.get(k) is not None}
 
 
+def site_deployments(c: Client, ref: str, limit: int = 20) -> list[dict]:
+    s = resolve_site(c, ref)
+    rows = _rows(c.get(f"{SITES}{s['id']}/deployments/"))
+    keep = ("id", "version", "status", "deployed_at", "preview_url")
+    return [{k: r.get(k) for k in keep} for r in rows[:max(1, limit)]]
+
+
+def _domain_row(d: dict) -> dict:
+    return {k: d.get(k) for k in ("id", "domain", "status", "created_at", "verified_at")}
+
+
+def _cname_target(s: dict) -> str:
+    from urllib.parse import urlparse
+    host = urlparse(str(s.get("live_url") or "")).hostname
+    return host or f"{s.get('slug')}.binihost.com"
+
+
+def site_domains(c: Client, ref: str) -> dict:
+    s = resolve_site(c, ref)
+    body = c.get(f"{SITES}{s['id']}/domains/")
+    rows = body.get("domains", []) if isinstance(body, dict) else body
+    out = {"site": s.get("slug"), "cname_target": _cname_target(s), "domains": [_domain_row(d) for d in rows or []]}
+    if isinstance(body, dict) and "limit" in body:
+        out["used"], out["limit"] = body.get("used"), body.get("limit")
+    return out
+
+
+def _resolve_domain(rows: list[dict], domain: str, where: str = "here") -> dict:
+    want = str(domain).strip().lower().rstrip(".")
+    for d in rows:
+        if want in (str(d.get("id")), str(d.get("domain", "")).lower()):
+            return d
+    raise ApiError(f"No custom domain '{domain}' on {where}. List them first.")
+
+
+def site_domain_add(c: Client, ref: str, domain: str) -> dict:
+    s = resolve_site(c, ref)
+    d = c.post(f"{SITES}{s['id']}/domains/", json={"domain": domain.strip().lower().rstrip(".")})
+    return {**_domain_row(d), "next": f"Add a DNS CNAME record {d.get('domain', domain)} → {_cname_target(s)}, "
+                                       "then verify it."}
+
+
+def site_domain_verify(c: Client, ref: str, domain: str) -> dict:
+    s = resolve_site(c, ref)
+    d = _resolve_domain(site_domains(c, str(s["id"]))["domains"], domain, f"site '{s.get('slug')}'")
+    res = c.post(f"{SITES}{s['id']}/domains/{d['id']}/verify/")
+    return _domain_row(res) if isinstance(res, dict) and res.get("domain") else {**_domain_row(d), **(res or {})}
+
+
+def site_domain_remove(c: Client, ref: str, domain: str) -> dict:
+    s = resolve_site(c, ref)
+    d = _resolve_domain(site_domains(c, str(s["id"]))["domains"], domain, f"site '{s.get('slug')}'")
+    c.delete(f"{SITES}{s['id']}/domains/{d['id']}/")
+    return {"removed": d.get("domain"), "site": s.get("slug")}
+
+
+# ── fleet history · domains · whole-fleet scale ─────────────────────────────
+def _rows(body: Any) -> list[dict]:
+    if isinstance(body, dict):
+        body = body.get("results", body.get("domains", []))
+    return body or []
+
+
+def fleet_deployments(c: Client, ref: str, limit: int = 20) -> list[dict]:
+    a = resolve_app(c, ref)
+    keep = ("id", "build", "status", "deployed_at", "created_at")
+    return [{k: r.get(k) for k in keep} for r in _rows(c.get(f"{APPS}{a['id']}/deployments/"))[:max(1, limit)]]
+
+
+def fleet_builds(c: Client, ref: str, limit: int = 20) -> list[dict]:
+    a = resolve_app(c, ref)
+    keep = ("id", "status", "started_at", "finished_at", "dockerfile_path", "build_context", "created_at")
+    return [{k: r.get(k) for k in keep} for r in _rows(c.get(f"{APPS}{a['id']}/builds/"))[:max(1, limit)]]
+
+
+def fleet_domains(c: Client, ref: str) -> dict:
+    a = resolve_app(c, ref)
+    return {"app": a.get("name"), "domains": [_domain_row(d) for d in _rows(c.get(f"{APPS}{a['id']}/domains/"))]}
+
+
+def fleet_domain_verify(c: Client, ref: str, domain: str) -> dict:
+    a = resolve_app(c, ref)
+    d = _resolve_domain(fleet_domains(c, str(a["id"]))["domains"], domain, f"fleet '{a.get('name')}'")
+    res = c.post(f"{APPS}{a['id']}/domains/{d['id']}/verify/")
+    return _domain_row(res) if isinstance(res, dict) and res.get("domain") else {**_domain_row(d), **(res or {})}
+
+
+def scale_app(c: Client, ref: str, replicas: int) -> dict:
+    """Replica count of a single-app fleet (compose fleets scale per service)."""
+    if replicas < 0:
+        raise ApiError("Replicas must be 0 or more.")
+    a = resolve_app(c, ref)
+    return c.post(f"{APPS}{a['id']}/scale/", json={"replicas": int(replicas)})
+
+
+# ── billing ─────────────────────────────────────────────────────────────────
+def plans(c: Client) -> list[dict]:
+    keep = ("slug", "name", "service_type", "description", "price_monthly", "is_free_tier", "limits",
+            "overage_rates", "features")
+    return [{k: p[k] for k in keep if k in p} for p in _rows(c.get("/v1/billing/plans/")) if p.get("is_active", True)]
+
+
+def usage(c: Client) -> dict:
+    return c.get("/v1/billing/usage/")
+
+
+def wallet(c: Client) -> dict:
+    w = c.get("/v1/billing/wallet/") or {}
+    out = {k: w.get(k) for k in ("balance", "auto_reload", "auto_reload_amount", "low_balance_alert_threshold")}
+    out["recent_transactions"] = [{k: t.get(k) for k in ("amount", "type", "description", "created_at")}
+                                  for t in w.get("recent_transactions") or []]
+    return out
+
+
 # ── agent guide ─────────────────────────────────────────────────────────────
 def guide() -> str:
     """The hosting guide for AI agents (same text as AGENTS.md in the repo)."""
