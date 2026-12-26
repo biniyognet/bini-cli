@@ -13,7 +13,7 @@ NEW_TOOLS = {"site_deployments", "site_domains", "add_site_domain", "verify_site
 
 def test_version_is_0_4_0():
     import bini_cli
-    assert bini_cli.__version__ == "0.4.0"
+    assert bini_cli.__version__ == "0.4.1"
 
 
 def test_new_tools_registered():

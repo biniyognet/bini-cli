@@ -8,7 +8,7 @@ or let an AI coding agent do it for you through MCP. Everything runs on **your o
 ## Install
 
 ```bash
-pip install "git+https://github.com/biniyognet/bini-cli.git@v0.4.0"
+pip install "git+https://github.com/biniyognet/bini-cli.git@v0.4.1"
 # or: pipx install "git+https://github.com/biniyognet/bini-cli.git"
 bini --help
 ```
@@ -103,6 +103,8 @@ Older spellings still work: `bini fleet …` = `bini host fleet …`, `bini quot
 `quota`, `list_fleets`, `show_fleet`, `create_fleet`, `import_compose`, `set_env`, `deploy`,
 `scale`, `resources`, `start`, `stop`, `restart`, `logs`, `delete_fleet`,
 `ship`, `build`, `wait_build`, `wait_healthy`, `configure`, `list_sites`, `create_site`, `push_site`, `guide`.
+
+New in 0.4.1: a failed `ship` or `build` now prints why it failed (for example, out of memory), and `wait_build` / `ship` return `fail_reason` and `fail_message`.
 
 New in 0.4.0:
 
