@@ -214,8 +214,22 @@ def build_status(c: Client, ref: str, build_id: int, log_lines: int = 40) -> dic
     a = resolve_app(c, ref)
     r = c.get(f"{APPS}{a['id']}/builds/{int(build_id)}/logs/")
     lines = str(r.get("logs") or "").splitlines()
-    return {"build_id": int(build_id), "status": r.get("status"), "image": r.get("image_tag") or None,
-            "log_tail": lines[-max(1, log_lines):]}
+    out = {"build_id": int(build_id), "status": r.get("status"), "image": r.get("image_tag") or None,
+           "log_tail": lines[-max(1, log_lines):]}
+    if out["status"] == "failed":
+        out.update(_fail_info(c, a["id"], int(build_id)))
+    return out
+
+
+def _fail_info(c: Client, app_id: int, build_id: int) -> dict:
+    """Why a build failed: fail_reason code + a one-line fail_message, read from the builds list."""
+    try:
+        row = next((b for b in _rows(c.get(f"{APPS}{app_id}/builds/")) if b.get("id") == build_id), None)
+    except ApiError:
+        row = None
+    if not row:
+        return {}
+    return {k: row[k] for k in ("fail_reason", "fail_message") if row.get(k)}
 
 
 def wait_build(c: Client, ref: str, build_id: int, timeout_s: float = 300, poll_s: float = 5,
@@ -419,7 +433,8 @@ def fleet_deployments(c: Client, ref: str, limit: int = 20) -> list[dict]:
 
 def fleet_builds(c: Client, ref: str, limit: int = 20) -> list[dict]:
     a = resolve_app(c, ref)
-    keep = ("id", "status", "started_at", "finished_at", "dockerfile_path", "build_context", "created_at")
+    keep = ("id", "status", "fail_reason", "started_at", "finished_at", "dockerfile_path", "build_context",
+            "created_at")
     return [{k: r.get(k) for k in keep} for r in _rows(c.get(f"{APPS}{a['id']}/builds/"))[:max(1, limit)]]
 
 

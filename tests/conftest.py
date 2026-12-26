@@ -139,7 +139,10 @@ class FakeAPI:
                 return httpx.Response(200, json=[{"id": 60, "app": a["id"], "build": 41, "status": "success",
                                                   "deployed_at": "2026-12-16", "created_at": "2026-12-16"}])
             if path == base + "builds/":
-                return httpx.Response(200, json=[{"id": 41, "app": a["id"], "status": "success",
+                last = self.build_polls[-1]
+                fail = {"fail_reason": "oom", "fail_message": "The build ran out of memory (builder limit 6Gi)."} \
+                    if last == "failed" else {"fail_reason": "", "fail_message": ""}
+                return httpx.Response(200, json=[{"id": 41, "app": a["id"], "status": last, **fail,
                                                   "build_log": "x" * 5000, "image_tag": "ghcr.io/internal/x:41",
                                                   "started_at": "s", "finished_at": "f", "dockerfile_path": "Dockerfile",
                                                   "build_context": "https://github.com/a/b", "created_at": "c"}])

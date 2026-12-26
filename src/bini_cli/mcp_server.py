@@ -149,8 +149,8 @@ def ship(name: str, repo: str, port: int | None = None, branch: str | None = Non
          dockerfile: str = "Dockerfile", ram: str | None = None, health_path: str | None = None,
          timeout_s: int = 840) -> Any:
     """Host or rehost a public git repo in one call: create the fleet if new, build its Dockerfile
-    on binihost, deploy, wait until healthy. Returns ok, stage, url, image, and log_tail on a build
-    failure. Call it again with the same name to rehost after you push new commits."""
+    on binihost, deploy, wait until healthy. Returns ok, stage, url, image, and on a build failure
+    log_tail plus fail_reason/fail_message (one line saying why). Call it again with the same name to rehost after you push new commits."""
     return _call(ops.ship, name, repo, port=port, branch=branch, dockerfile=dockerfile, ram=ram,
                  health_path=health_path, timeout_s=timeout_s)
 
@@ -164,7 +164,7 @@ def build(app: str, repo: str, branch: str | None = None, dockerfile: str = "Doc
 
 @mcp.tool()
 def wait_build(app: str, build_id: int, timeout_s: int = 300) -> Any:
-    """Wait for a build (status pending/building/success/failed, image, log_tail).
+    """Wait for a build (status pending/building/success/failed, image, log_tail; fail_message if failed).
     done=false means still running: call again."""
     return _call(ops.wait_build, app, build_id, timeout_s=timeout_s)
 

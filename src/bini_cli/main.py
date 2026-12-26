@@ -412,7 +412,7 @@ def _build_result(app_ref: str, st: dict) -> None:
         typer.echo(f"Next: bini host fleet deploy {app_ref}")
     elif st["status"] == "failed":
         typer.echo("\n".join(st.get("log_tail") or []))
-        _fail("Build failed (log tail above).")
+        _fail(f"Build failed: {st['fail_message']}" if st.get("fail_message") else "Build failed (log tail above).")
     else:
         typer.echo(f"Still {st['status']}. Check: bini host fleet build-status {app_ref} {st['build_id']}")
 
@@ -458,6 +458,8 @@ def fleet_ship(name: str = typer.Argument(..., help="Fleet name (created if new)
         return
     if r.get("log_tail"):
         typer.echo("\n".join(r["log_tail"]))
+    if r.get("fail_message"):
+        typer.secho(r["fail_message"], fg=typer.colors.YELLOW)
     _fail(f"Stopped at {r['stage']} ({r.get('status')}). Logs: bini host fleet logs {name}")
 
 

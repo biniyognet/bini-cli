@@ -147,3 +147,28 @@ def test_mcp_guide_tool_resource_and_prompts():
     got = asyncio.run(m.get_prompt("host_repo", {"repo": "https://github.com/a/b", "port": "3000"}))
     text = got.messages[0].content.text
     assert "ship(" in text and "https://github.com/a/b" in text and "3000" in text
+
+
+def test_failed_build_carries_fail_message(logged_in):
+    logged_in.build_polls = ["failed"]
+    with Client() as c:
+        st = ops.build_status(c, "blog", 41)
+    assert st["fail_reason"] == "oom" and "ran out of memory" in st["fail_message"]
+
+
+def test_successful_build_skips_builds_list(logged_in):
+    with Client() as c:
+        st = ops.wait_build(c, "blog", 41, timeout_s=60, **NOSLEEP)
+    assert "fail_message" not in st and logged_in.count("GET", "/v1/fleet/apps/9/builds/") == 0
+
+
+def test_cli_build_status_prints_fail_message(logged_in):
+    logged_in.build_polls = ["failed"]
+    r = runner.invoke(app, ["host", "fleet", "build-status", "blog", "41"])
+    assert r.exit_code != 0 and "Build failed: The build ran out of memory" in r.output
+
+
+def test_cli_ship_prints_fail_message(logged_in):
+    logged_in.build_polls = ["failed"]
+    r = runner.invoke(app, ["host", "fleet", "ship", "blog", "https://github.com/a/b", "--timeout", "0"])
+    assert r.exit_code != 0 and "ran out of memory" in r.output and "Stopped at build" in r.output
